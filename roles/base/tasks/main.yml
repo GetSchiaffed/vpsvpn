@@ -1,0 +1,105 @@
+---
+- name: Attendi la fine della configurazione iniziale del provider
+  ansible.builtin.command: cloud-init status --wait
+  changed_when: false
+  failed_when: false
+
+- name: Aggiorna tutti i pacchetti
+  ansible.builtin.apt:
+    update_cache: true
+    upgrade: dist
+    autoremove: true
+    lock_timeout: 600
+
+- name: Installa i pacchetti di base
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - bind9-dnsutils
+      - fail2ban
+      - nftables
+      - python3-debian
+      - python3-systemd
+      - sudo
+      - ufw
+      - unattended-upgrades
+    state: present
+    lock_timeout: 600
+
+- name: Imposta il fuso orario
+  community.general.timezone:
+    name: "{{ timezone }}"
+
+# I codici 2FA dipendono dall'ora: un orologio sballato impedisce il login
+- name: Controlla se c'è un servizio di sincronizzazione oraria
+  ansible.builtin.command: timedatectl show -p CanNTP --value
+  register: base_can_ntp
+  changed_when: false
+
+- name: Installa la sincronizzazione oraria
+  ansible.builtin.apt:
+    name: systemd-timesyncd
+    state: present
+  when: base_can_ntp.stdout | trim != 'yes'
+
+- name: Controlla se la sincronizzazione oraria è attiva
+  ansible.builtin.command: timedatectl show -p NTP --value
+  register: base_ntp
+  changed_when: false
+
+- name: Attiva la sincronizzazione oraria
+  ansible.builtin.command: timedatectl set-ntp true
+  when: base_ntp.stdout | trim != 'yes'
+  changed_when: true
+
+- name: Attiva gli aggiornamenti automatici
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+      APT::Periodic::AutocleanInterval "7";
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Configura gli aggiornamenti automatici
+  ansible.builtin.template:
+    src: unattended-upgrades.j2
+    dest: /etc/apt/apt.conf.d/52unattended-upgrades-vpn
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Applica le impostazioni di sicurezza del kernel
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-vpn-hardening.conf
+    ignoreerrors: true
+    reload: true
+  loop: "{{ base_sysctl | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+# Docker abilita il forwarding IPv6: senza accept_ra=2 le VPS che ricevono la
+# rotta IPv6 via Router Advertisement la perderebbero.
+- name: Mantieni la rotta IPv6 del provider
+  ansible.posix.sysctl:
+    name: "net/ipv6/conf/{{ ansible_facts['default_ipv6']['interface'] }}/accept_ra"
+    value: "2"
+    sysctl_file: /etc/sysctl.d/90-vpn-hardening.conf
+    ignoreerrors: true
+    reload: true
+  when: ansible_facts['default_ipv6']['interface'] is defined
+
+- name: Controlla se serve un riavvio
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: base_reboot_required
+
+- name: Riavvia per applicare gli aggiornamenti
+  ansible.builtin.reboot:
+    reboot_timeout: 600
+  when: base_reboot_required.stat.exists

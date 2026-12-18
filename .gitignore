@@ -1,0 +1,10 @@
+# Specifici del tuo server: non vanno mai in un repo
+.vault_pass
+inventory/group_vars/all/10-config.yml
+inventory/group_vars/all/20-vault.yml
+backups/
+
+# Generati
+.venv/
+.ansible/
+__pycache__/

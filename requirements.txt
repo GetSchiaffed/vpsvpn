@@ -1,0 +1,5 @@
+ansible-core>=2.18,<2.22
+cryptography
+passlib>=1.7.4
+PyYAML
+segno

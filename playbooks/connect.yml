@@ -1,0 +1,59 @@
+---
+# Alla prima esecuzione si entra con l'utente della VPS (es. root); dalla
+# seconda in poi quell'accesso è chiuso e si entra con l'utente admin.
+- name: Individua come collegarsi
+  hosts: vpn
+  gather_facts: false
+  tags: [always]
+  vars:
+    login_candidates:
+      - { user: "{{ admin_user }}", port: "{{ ssh_port }}" }
+      - { user: "{{ admin_user }}", port: "{{ bootstrap_port }}" }
+      - { user: "{{ bootstrap_user }}", port: "{{ bootstrap_port }}" }
+  tasks:
+    - name: Prova gli accessi possibili
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - StrictHostKeyChecking=accept-new
+          - -o
+          - IdentitiesOnly=yes
+          - -i
+          - "{{ ssh_private_key }}"
+          - -p
+          - "{{ item.port }}"
+          - "{{ item.user }}@{{ server_ip }}"
+          - "true"
+      loop: "{{ login_candidates | unique }}"
+      loop_control:
+        label: "{{ item.user }}, porta {{ item.port }}"
+        # Fermarsi al primo successo evita login falliti inutili (e ban di fail2ban)
+        break_when:
+          - login_probe.rc == 0
+      register: login_probe
+      delegate_to: localhost
+      become: false
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Interrompi se nessun accesso funziona
+      ansible.builtin.fail:
+        msg: |
+          Non riesco a entrare in {{ server_ip }} con la chiave {{ ssh_private_key }}.
+          - Se la chiave ha una passphrase: ssh-add {{ ssh_private_key }}
+          - Se la VPS è stata reinstallata: ssh-keygen -R {{ server_ip }}
+          Ultimo errore: {{ (login_probe.results | last).stderr | default('nessun dettaglio') }}
+      when: login_probe.results | selectattr('rc', 'equalto', 0) | list | length == 0
+
+    - name: Usa il primo accesso funzionante
+      ansible.builtin.set_fact:
+        ansible_user: "{{ login_ok.user }}"
+        ansible_port: "{{ login_ok.port }}"
+      vars:
+        login_ok: "{{ (login_probe.results | selectattr('rc', 'equalto', 0) | first)['item'] }}"

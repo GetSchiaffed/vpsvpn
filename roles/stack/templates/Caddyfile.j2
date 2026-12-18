@@ -1,0 +1,41 @@
+# {{ ansible_managed }}
+{% if acme_email %}
+{
+	email {{ acme_email }}
+}
+
+{% endif %}
+(comune) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	log
+}
+
+# Nessuna richiesta arriva al pannello senza passare da Authelia
+(protetto) {
+	forward_auth authelia:9091 {
+		uri /api/authz/forward-auth
+		copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+	}
+}
+
+{{ auth_host }} {
+	import comune
+	reverse_proxy authelia:9091
+}
+
+{{ wg_host }} {
+	import comune
+	import protetto
+	reverse_proxy wg-easy:51821
+}
+
+{{ adguard_host }} {
+	import comune
+	import protetto
+	reverse_proxy {{ adguard_ui_ip }}:3000
+}

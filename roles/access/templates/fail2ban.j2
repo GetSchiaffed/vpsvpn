@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1
+banaction = nftables
+findtime = 10m
+maxretry = 5
+bantime = 1h
+# Chi insiste resta fuori sempre più a lungo, fino a una settimana
+bantime.increment = true
+bantime.maxtime = 1w
+
+[sshd]
+enabled = true
+port = {{ ssh_port }}
+backend = systemd
+# sshd-session è il processo usato da OpenSSH 9.8 in poi
+journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd + _COMM=sshd-session

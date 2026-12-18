@@ -1,0 +1,7 @@
+// {{ ansible_managed }}
+// Si aggiunge alla configurazione della distribuzione, che copre già la sicurezza
+Unattended-Upgrade::Origins-Pattern:: "origin=Docker";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "{{ auto_reboot_time }}";

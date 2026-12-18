@@ -1,0 +1,67 @@
+---
+- name: Aggiungi il repository ufficiale di Docker
+  ansible.builtin.deb822_repository:
+    name: docker
+    types: [deb]
+    uris: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}"
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: [stable]
+    architectures: "{{ 'arm64' if ansible_facts['architecture'] == 'aarch64' else 'amd64' }}"
+    signed_by: "https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg"
+
+- name: Crea la cartella di configurazione di Docker
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configura Docker
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {
+        "live-restore": true,
+        "log-driver": "local",
+        "log-opts": { "max-size": "10m", "max-file": "3" }
+      }
+    owner: root
+    group: root
+    mode: "0644"
+  register: docker_config
+
+- name: Installa Docker
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+    lock_timeout: 600
+  register: docker_install
+
+- name: Avvia Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    enabled: true
+    state: "{{ 'restarted' if (docker_config is changed and docker_install is not changed) else 'started' }}"
+
+# Caricato dall'host, così il container non ha bisogno del permesso di
+# inserire moduli nel kernel (SYS_MODULE).
+- name: Carica il modulo WireGuard
+  community.general.modprobe:
+    name: wireguard
+    state: present
+    persistent: present
+
+# Nei kernel più recenti possono non esistere: wg-easy passa da solo a nftables
+- name: Carica i moduli iptables, se disponibili
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+    persistent: present
+  loop: [iptable_filter, iptable_nat, ip6table_filter, ip6table_nat]
+  failed_when: false

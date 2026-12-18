@@ -1,0 +1,109 @@
+# {{ ansible_managed }}
+# Le etichette vpn.config fanno ricreare il container quando cambia la sua configurazione
+name: vpn
+
+services:
+  caddy:
+    image: {{ caddy_image }}
+    restart: unless-stopped
+    depends_on: [authelia]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      vpn.config: "{{ stack_caddyfile.checksum }}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./caddy/config:/etc/caddy:ro
+      - ./caddy/data:/data
+      - ./caddy/state:/config
+    networks:
+      vpn:
+        ipv4_address: {{ caddy_vpn_ip }}
+        # wg-easy raggiunge Authelia da qui, con il certificato pubblico
+        aliases: ["{{ auth_host }}"]
+      backend:
+
+  authelia:
+    image: {{ authelia_image }}
+    restart: unless-stopped
+    user: "{{ authelia_uid }}:{{ authelia_uid }}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    labels:
+      vpn.config: "{{ stack_authelia.checksum }}"
+    environment:
+      TZ: {{ timezone }}
+    volumes:
+      - ./authelia:/config
+    networks:
+      backend:
+
+  adguard:
+    image: {{ adguard_image }}
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: {{ timezone }}
+    volumes:
+      - ./adguard/conf:/opt/adguardhome/conf
+      - ./adguard/work:/opt/adguardhome/work
+    networks:
+      vpn:
+        ipv4_address: {{ adguard_dns_ip }}
+      backend:
+        ipv4_address: {{ adguard_ui_ip }}
+
+  wg-easy:
+    image: {{ wg_easy_image }}
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.src_valid_mark: "1"
+      net.ipv6.conf.all.disable_ipv6: "0"
+      net.ipv6.conf.all.forwarding: "1"
+      net.ipv6.conf.default.forwarding: "1"
+    environment:
+      TRUSTED_PROXIES: "{{ caddy_vpn_ip }}"
+      # Letti solo al primo avvio
+      INIT_ENABLED: "true"
+      INIT_USERNAME: {{ admin_user }}
+      INIT_PASSWORD: "{{ vault_wg_easy_password }}"
+      INIT_HOST: {{ domain }}
+      INIT_PORT: "{{ wg_port }}"
+      INIT_DNS: "{{ adguard_dns_ip }}"
+      INIT_IPV4_CIDR: "{{ wg_ipv4_cidr }}"
+      INIT_IPV6_CIDR: "{{ wg_ipv6_cidr }}"
+      INIT_ALLOWED_IPS: "{{ wg_allowed_ips }}"
+      # Login unico. In emergenza resta la password: /login?auto_launch=false
+      OAUTH_PROVIDERS: oidc
+      OAUTH_AUTO_LAUNCH: oidc
+      OAUTH_AUTO_REGISTER: "true"
+      OAUTH_OIDC_NAME: Authelia
+      OAUTH_OIDC_SERVER: https://{{ auth_host }}
+      OAUTH_OIDC_CLIENT_ID: wg-easy
+      OAUTH_OIDC_CLIENT_SECRET: "{{ vault_oidc_client_secret }}"
+    ports:
+      - "{{ wg_port }}:{{ wg_port }}/udp"
+    volumes:
+      - ./wg-easy:/etc/wireguard
+    networks:
+      vpn:
+        ipv4_address: {{ wg_easy_ip }}
+
+networks:
+  # Traffico dei client VPN: verso internet, AdGuard (DNS) e Caddy
+  vpn:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: {{ vpn_net_cidr }}
+        - subnet: {{ vpn_net_cidr6 }}
+  # Solo tra proxy e pannelli: Docker non la espone ai client VPN
+  backend:
+    ipam:
+      config:
+        - subnet: {{ backend_net_cidr }}

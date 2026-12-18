@@ -1,0 +1,183 @@
+---
+# --- Utente amministratore ---------------------------------------------------
+
+- name: Crea l'utente amministratore
+  ansible.builtin.user:
+    name: "{{ admin_user }}"
+    password: "{{ vault_sudo_password | password_hash('sha512', sudo_salt, rounds=500000) }}"
+    groups: [sudo]
+    append: true
+    shell: /bin/bash
+    state: present
+  vars:
+    sudo_salt: "{{ ((vault_hash_seed ~ 'sudo') | hash('sha256'))[:16] }}"
+  no_log: true
+
+- name: Autorizza la tua chiave SSH
+  ansible.posix.authorized_key:
+    user: "{{ admin_user }}"
+    key: "{{ ssh_public_key }}"
+
+# --- Firewall ----------------------------------------------------------------
+
+- name: Apri le porte necessarie
+  community.general.ufw:
+    rule: allow
+    port: "{{ item.port | string }}"
+    proto: "{{ item.proto }}"
+    comment: "{{ item.comment }}"
+  loop:
+    - { port: "{{ ssh_port }}", proto: tcp, comment: SSH }
+    - { port: "80", proto: tcp, comment: HTTP per certificati }
+    - { port: "443", proto: tcp, comment: HTTPS }
+    - { port: "{{ wg_port }}", proto: udp, comment: WireGuard }
+  loop_control:
+    label: "{{ item.comment }}"
+
+- name: Tieni aperta la porta SSH attuale durante il cambio
+  community.general.ufw:
+    rule: allow
+    port: "{{ ansible_port | string }}"
+    proto: tcp
+  when: ansible_port | int != ssh_port | int
+
+- name: Attiva il firewall e chiudi tutto il resto
+  community.general.ufw:
+    state: enabled
+    default: deny
+    direction: incoming
+
+# --- SSH ---------------------------------------------------------------------
+
+- name: Assicura che sshd legga i file aggiuntivi
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf'
+    line: Include /etc/ssh/sshd_config.d/*.conf
+    insertbefore: BOF
+
+# "Port" si somma tra i file: va tolto da quello principale
+- name: Togli la porta dal file SSH principale
+  ansible.builtin.replace:
+    path: /etc/ssh/sshd_config
+    regexp: '^([ \t]*Port[ \t]+\d+.*)$'
+    replace: '# \1'
+  register: access_main_port
+
+# Con l'attivazione via socket (Ubuntu) la cartella può mancare e sshd -t fallisce
+- name: Crea la cartella di lavoro di sshd
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Applica la configurazione SSH e verificala
+  block:
+    # Per sshd vince il primo valore letto: il prefisso 00- batte cloud-init
+    - name: Installa la configurazione SSH sicura
+      ansible.builtin.template:
+        src: sshd.conf.j2
+        dest: /etc/ssh/sshd_config.d/00-vpn-hardening.conf
+        owner: root
+        group: root
+        mode: "0600"
+        validate: /usr/sbin/sshd -t -f %s
+      register: access_sshd
+
+    - name: Controlla la configurazione SSH completa
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Riavvia SSH
+      ansible.builtin.include_tasks: restart_ssh.yml
+      when: access_sshd is changed or access_main_port is changed
+
+    - name: Prova il nuovo accesso dal tuo computer
+      ansible.builtin.command:
+        argv:
+          - ssh
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=10
+          - -o
+          - StrictHostKeyChecking=accept-new
+          - -o
+          - IdentitiesOnly=yes
+          - -o
+          - ControlPath=none
+          - -i
+          - "{{ ssh_private_key }}"
+          - -p
+          - "{{ ssh_port }}"
+          - "{{ admin_user }}@{{ server_ip }}"
+          - "true"
+      delegate_to: localhost
+      become: false
+      register: access_new_login
+      until: access_new_login.rc == 0
+      retries: 5
+      delay: 3
+      changed_when: false
+      check_mode: false
+      when: not ansible_check_mode
+  rescue:
+    - name: Annulla le modifiche a SSH
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/00-vpn-hardening.conf
+        state: absent
+
+    - name: Riavvia SSH con la configurazione precedente
+      ansible.builtin.include_tasks: restart_ssh.yml
+
+    - name: Interrompi
+      ansible.builtin.fail:
+        msg: >-
+          Il nuovo accesso {{ admin_user }}@{{ server_ip }}:{{ ssh_port }} non funziona:
+          ho ripristinato SSH com'era, quindi puoi ancora entrare come prima.
+          Controlla anche il firewall nel pannello del provider.
+          Dettaglio: {{ ansible_failed_result.stderr | default(ansible_failed_result.msg, true) }}
+
+- name: Da qui in poi usa il nuovo accesso
+  ansible.builtin.set_fact:
+    access_old_port: "{{ ansible_port }}"
+    ansible_user: "{{ admin_user }}"
+    ansible_port: "{{ ssh_port }}"
+  when: not ansible_check_mode
+
+- name: Riapri la connessione con il nuovo utente
+  ansible.builtin.meta: reset_connection
+
+- name: Chiudi la vecchia porta SSH
+  community.general.ufw:
+    rule: allow
+    port: "{{ access_old_port | string }}"
+    proto: tcp
+    delete: true
+  when:
+    - access_old_port is defined
+    - access_old_port | int != ssh_port | int
+
+- name: Blocca la password di root
+  ansible.builtin.user:
+    name: root
+    password_lock: true
+
+# --- Fail2ban ----------------------------------------------------------------
+
+- name: Configura fail2ban per SSH
+  ansible.builtin.template:
+    src: fail2ban.j2
+    dest: /etc/fail2ban/jail.d/zz-vpn.local
+    owner: root
+    group: root
+    mode: "0644"
+  register: access_fail2ban
+
+- name: Avvia fail2ban
+  ansible.builtin.systemd_service:
+    name: fail2ban
+    enabled: true
+    state: "{{ 'restarted' if access_fail2ban is changed else 'started' }}"

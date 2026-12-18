@@ -1,0 +1,45 @@
+---
+- name: Individua come collegarsi
+  ansible.builtin.import_playbook: playbooks/connect.yml
+
+- name: Configura il server VPN
+  hosts: vpn
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Verifica che il sistema operativo sia supportato
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ansible_facts['distribution'] == 'Debian' and
+            ansible_facts['distribution_major_version'] in ['12', '13']) or
+            (ansible_facts['distribution'] == 'Ubuntu' and
+            ansible_facts['distribution_version'] in ['22.04', '24.04', '26.04'])
+        fail_msg: >-
+          Trovato {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+          Servono Debian 12/13 oppure Ubuntu 22.04/24.04/26.04.
+        quiet: true
+
+    - name: Verifica che la VPS possa usare WireGuard
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['virtualization_type'] not in ['openvz', 'lxc', 'container']
+          - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+        fail_msg: >-
+          Virtualizzazione {{ ansible_facts['virtualization_type'] }} /
+          {{ ansible_facts['architecture'] }} non supportata: serve una VPS KVM a 64 bit.
+        quiet: true
+
+  roles:
+    - role: base
+      tags: [base]
+    - role: access
+      tags: [access]
+    - role: docker
+      tags: [docker]
+    - role: ddns
+      when: ddns_provider == 'duckdns'
+      tags: [ddns]
+    - role: stack
+      tags: [stack]

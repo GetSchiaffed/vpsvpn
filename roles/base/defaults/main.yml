@@ -1,0 +1,20 @@
+---
+base_sysctl:
+  net.ipv4.conf.all.rp_filter: "2"
+  net.ipv4.conf.all.accept_redirects: "0"
+  net.ipv4.conf.default.accept_redirects: "0"
+  net.ipv4.conf.all.send_redirects: "0"
+  net.ipv4.conf.default.send_redirects: "0"
+  net.ipv4.conf.all.accept_source_route: "0"
+  net.ipv4.conf.default.accept_source_route: "0"
+  net.ipv6.conf.all.accept_redirects: "0"
+  net.ipv6.conf.default.accept_redirects: "0"
+  net.ipv4.tcp_syncookies: "1"
+  net.ipv4.icmp_echo_ignore_broadcasts: "1"
+  kernel.dmesg_restrict: "1"
+  kernel.kptr_restrict: "1"
+  kernel.yama.ptrace_scope: "1"
+  fs.suid_dumpable: "0"
+  # Buffer UDP più ampi: utili a DNS e WireGuard
+  net.core.rmem_max: "7500000"
+  net.core.wmem_max: "7500000"

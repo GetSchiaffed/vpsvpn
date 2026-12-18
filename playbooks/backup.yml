@@ -1,0 +1,59 @@
+---
+- name: Individua come collegarsi
+  ansible.builtin.import_playbook: connect.yml
+
+- name: Salva i dati della VPN
+  hosts: vpn
+  become: true
+  gather_facts: false
+  vars:
+    backup_name: "vpn-{{ lookup('ansible.builtin.pipe', 'date +%Y%m%d-%H%M%S') }}.tar.gz"
+  tasks:
+    - name: Fissa il nome del backup
+      ansible.builtin.set_fact:
+        backup_file: "{{ backup_name }}"
+
+    - name: Crea e scarica il backup
+      block:
+        # In pausa i database restano fermi; il tunnel vive nel kernel e non cade
+        - name: Metti in pausa i servizi con database
+          ansible.builtin.command:
+            cmd: docker compose pause wg-easy authelia
+            chdir: "{{ stack_dir }}"
+          changed_when: true
+
+        - name: Crea l'archivio
+          ansible.builtin.shell:
+            cmd: >-
+              umask 077 && tar -czf /root/{{ backup_file }}
+              wg-easy authelia/users.yml authelia/db.sqlite3* adguard/conf caddy/data
+            chdir: "{{ stack_dir }}"
+          changed_when: true
+      always:
+        - name: Riattiva i servizi
+          ansible.builtin.command:
+            cmd: docker compose unpause wg-easy authelia
+            chdir: "{{ stack_dir }}"
+          changed_when: true
+
+    - name: Scarica l'archivio
+      ansible.builtin.fetch:
+        src: "/root/{{ backup_file }}"
+        dest: "{{ playbook_dir }}/../backups/{{ backup_file }}"
+        flat: true
+
+    - name: Proteggi la copia locale
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/../backups/{{ backup_file }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Rimuovi l'archivio dal server
+      ansible.builtin.file:
+        path: "/root/{{ backup_file }}"
+        state: absent
+
+    - name: Riepilogo
+      ansible.builtin.debug:
+        msg: "Backup salvato in backups/{{ backup_file }}"

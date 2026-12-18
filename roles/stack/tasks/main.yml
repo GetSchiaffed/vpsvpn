@@ -1,0 +1,195 @@
+---
+# --- Il dominio deve già puntare qui, altrimenti i certificati falliscono -----
+
+- name: Attendi che il dominio punti a questo server
+  ansible.builtin.uri:
+    url: "https://cloudflare-dns.com/dns-query?name={{ item }}&type=A"
+    headers:
+      Accept: application/dns-json
+    return_content: true
+  loop: ["{{ auth_host }}", "{{ wg_host }}", "{{ adguard_host }}", "{{ domain }}"]
+  register: stack_dns
+  until: ('"' ~ server_ip ~ '"') in (stack_dns.content | default(''))
+  retries: 12
+  delay: 10
+  ignore_errors: true
+
+- name: Interrompi se il dominio non è a posto
+  ansible.builtin.fail:
+    msg: >-
+      Questi nomi non puntano a {{ server_ip }}:
+      {{ stack_dns.results | selectattr('failed', 'defined') | selectattr('failed')
+         | map(attribute='item') | join(', ') }}.
+      Con un dominio tuo crea i record A, attendi qualche minuto e rilancia ./vpn.sh deploy
+  when: stack_dns is failed
+
+# --- File di configurazione ----------------------------------------------------
+
+- name: Crea le cartelle
+  ansible.builtin.file:
+    path: "{{ stack_dir }}/{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner | default('root') }}"
+    group: "{{ item.owner | default('root') }}"
+    mode: "{{ item.mode | default('0700') }}"
+  loop:
+    - { path: "" }
+    - { path: caddy }
+    - { path: caddy/config, mode: "0755" }
+    - { path: caddy/data }
+    - { path: caddy/state }
+    - { path: authelia, owner: "{{ authelia_uid }}" }
+    - { path: adguard }
+    - { path: adguard/conf }
+    - { path: adguard/work }
+    - { path: wg-easy }
+  loop_control:
+    label: "{{ stack_dir }}/{{ item.path }}"
+
+- name: Configura Caddy
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: "{{ stack_dir }}/caddy/config/Caddyfile"
+    owner: root
+    group: root
+    mode: "0644"
+  register: stack_caddyfile
+
+- name: Configura Authelia
+  ansible.builtin.template:
+    src: authelia.yml.j2
+    dest: "{{ stack_dir }}/authelia/configuration.yml"
+    owner: "{{ authelia_uid }}"
+    group: "{{ authelia_uid }}"
+    mode: "0600"
+  no_log: true
+  register: stack_authelia
+
+# force: false -> se cambi la password dal portale, il playbook non la sovrascrive
+- name: Crea l'utente di Authelia
+  ansible.builtin.template:
+    src: users.yml.j2
+    dest: "{{ stack_dir }}/authelia/users.yml"
+    owner: "{{ authelia_uid }}"
+    group: "{{ authelia_uid }}"
+    mode: "0600"
+    force: false
+  no_log: true
+
+- name: Configura AdGuard Home
+  ansible.builtin.template:
+    src: AdGuardHome.yaml.j2
+    dest: "{{ stack_dir }}/adguard/conf/AdGuardHome.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+    force: false
+
+- name: Descrivi i container
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ stack_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+# --- Validazione: se qualcosa non va ci si ferma prima di toccare i servizi ----
+
+- name: Valida le configurazioni
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'run', '--rm', '--network', 'none'] + item.args }}"
+  loop:
+    - name: Caddy
+      args:
+        - -v
+        - "{{ stack_dir }}/caddy/config:/etc/caddy:ro"
+        - "{{ caddy_image }}"
+        - caddy
+        - validate
+        - --config
+        - /etc/caddy/Caddyfile
+    - name: Authelia
+      args:
+        - --user
+        - "{{ authelia_uid }}:{{ authelia_uid }}"
+        - -v
+        - "{{ stack_dir }}/authelia:/config"
+        - "{{ authelia_image }}"
+        - authelia
+        - config
+        - validate
+        - --config
+        - /config/configuration.yml
+    - name: AdGuard Home
+      args:
+        - -v
+        - "{{ stack_dir }}/adguard/conf:/opt/adguardhome/conf"
+        - "{{ adguard_image }}"
+        - --check-config
+        - -c
+        - /opt/adguardhome/conf/AdGuardHome.yaml
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: false
+
+# --- Avvio ---------------------------------------------------------------------
+
+- name: Avvia i container
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}"
+    remove_orphans: true
+    wait: true
+    wait_timeout: 300
+
+- name: Registra il codice 2FA
+  ansible.builtin.command:
+    chdir: "{{ stack_dir }}"
+    argv:
+      - docker
+      - compose
+      - exec
+      - -T
+      - authelia
+      - authelia
+      - storage
+      - user
+      - totp
+      - generate
+      - "{{ admin_user }}"
+      - --secret
+      - "{{ vault_totp_secret }}"
+      - --config
+      - /config/configuration.yml
+  register: stack_totp
+  changed_when: stack_totp.rc == 0
+  failed_when: false
+  no_log: true
+
+- name: Controlla la registrazione del codice 2FA
+  ansible.builtin.fail:
+    msg: "Registrazione 2FA fallita: {{ stack_totp_output | replace(vault_totp_secret, '***') }}"
+  vars:
+    stack_totp_output: "{{ stack_totp.stderr | default('') }} {{ stack_totp.stdout | default('') }}"
+  when:
+    - stack_totp.rc | default(0) != 0
+    - "'already has a TOTP' not in stack_totp_output"
+
+- name: Installa l'aggiornamento settimanale dei container
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [vpn-update.service, vpn-update.timer]
+
+- name: Attiva l'aggiornamento settimanale dei container
+  ansible.builtin.systemd_service:
+    name: vpn-update.timer
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: Verifica che tutto funzioni
+  ansible.builtin.import_tasks: verify.yml

@@ -1,0 +1,18 @@
+---
+- name: Controlla se SSH è attivato via socket
+  ansible.builtin.command: systemctl is-active ssh.socket # noqa: command-instead-of-module
+  register: access_ssh_socket
+  changed_when: false
+  failed_when: false
+
+- name: Riavvia il socket SSH
+  ansible.builtin.systemd_service:
+    name: ssh.socket
+    state: restarted
+    daemon_reload: true
+  when: access_ssh_socket.rc == 0
+
+- name: Riavvia il servizio SSH
+  ansible.builtin.systemd_service:
+    name: ssh.service
+    state: restarted

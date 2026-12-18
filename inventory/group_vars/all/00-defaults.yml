@@ -1,0 +1,58 @@
+---
+# Valori predefiniti. Non modificarli qui: per cambiarne uno, riscrivilo in
+# 10-config.yml (ha la precedenza) e rilancia ./vpn.sh deploy
+
+# --- Sistema ---
+timezone: Europe/Rome
+auto_reboot_time: "04:30"        # riavvio notturno, solo se un aggiornamento lo richiede
+
+# --- SSH ---
+ssh_port: 22
+bootstrap_port: 22               # porta SSH della VPS appena consegnata
+
+# --- WireGuard ---
+wg_port: 51820
+wg_ipv4_cidr: 10.8.0.0/24
+wg_ipv6_cidr: fd42:42:42::/64
+wg_allowed_ips: "0.0.0.0/0,::/0" # tutto il traffico dei client passa dalla VPN
+
+# --- Nomi pubblici ---
+auth_host: "auth.{{ domain }}"
+wg_host: "wg.{{ domain }}"
+adguard_host: "adguard.{{ domain }}"
+acme_email: ""                   # facoltativa, per gli avvisi sui certificati
+
+# --- DNS e blocco pubblicità ---
+# Queste impostazioni valgono solo alla prima installazione: dopo, AdGuard si
+# gestisce dal suo pannello e il playbook non sovrascrive le tue modifiche.
+dns_upstreams:
+  - https://dns.quad9.net/dns-query
+  - https://cloudflare-dns.com/dns-query
+dns_bootstrap:
+  - 9.9.9.9
+  - 1.1.1.1
+adguard_filters:
+  - name: AdGuard DNS filter
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
+  - name: HaGeZi Pro
+    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_48.txt
+
+# --- Container ---
+# Tag che ricevono le patch ma non i salti di versione incompatibili.
+# AdGuard non pubblica un tag "major": latest è il suo canale stabile.
+stack_dir: /opt/vpn
+caddy_image: caddy:2
+authelia_image: authelia/authelia:4.39
+wg_easy_image: ghcr.io/wg-easy/wg-easy:15
+adguard_image: adguard/adguardhome:latest
+container_update_schedule: "Sun *-*-* 05:00"
+
+# --- Reti interne Docker ---
+vpn_net_cidr: 10.42.0.0/24
+vpn_net_cidr6: fdcc:ad94:bacf:42::/64
+wg_easy_ip: 10.42.0.2
+adguard_dns_ip: 10.42.0.53
+caddy_vpn_ip: 10.42.0.80
+backend_net_cidr: 10.43.0.0/24
+adguard_ui_ip: 10.43.0.53
+authelia_uid: 8000

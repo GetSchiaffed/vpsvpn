@@ -1,0 +1,30 @@
+http:
+  # Solo la rete interna verso Caddy: i client VPN non raggiungono il pannello
+  # saltando il login. Per questo qui non serve un utente.
+  address: {{ adguard_ui_ip }}:3000
+users: []
+language: it
+dns:
+  bind_hosts:
+    - {{ adguard_dns_ip }}
+  port: 53
+  # Tutti i client arrivano dall'IP di wg-easy: il limite per IP li colpirebbe insieme
+  ratelimit: 0
+  upstream_dns: {{ dns_upstreams | to_json }}
+  bootstrap_dns: {{ dns_bootstrap | to_json }}
+  enable_dnssec: true
+querylog:
+  enabled: true
+  file_enabled: true
+  interval: 24h
+statistics:
+  enabled: true
+  interval: 168h
+filters:
+{% for f in adguard_filters %}
+  - enabled: true
+    id: {{ loop.index }}
+    name: {{ f.name | to_json }}
+    url: {{ f.url | to_json }}
+{% endfor %}
+schema_version: 35

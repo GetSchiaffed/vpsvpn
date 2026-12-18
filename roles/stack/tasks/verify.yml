@@ -1,0 +1,60 @@
+---
+- name: Verifica che WireGuard sia in ascolto
+  ansible.builtin.command:
+    cmd: docker compose exec -T wg-easy wg show wg0 listen-port
+    chdir: "{{ stack_dir }}"
+  register: stack_verify_wg
+  until: stack_verify_wg.rc == 0 and stack_verify_wg.stdout | trim == wg_port | string
+  retries: 6
+  delay: 5
+  changed_when: false
+
+- name: Verifica che il DNS risponda
+  ansible.builtin.command: "dig +short +time=3 +tries=1 @{{ adguard_dns_ip }} example.com A"
+  register: stack_verify_dns
+  until: stack_verify_dns.rc == 0 and stack_verify_dns.stdout | trim | length > 0
+  retries: 6
+  delay: 5
+  changed_when: false
+
+# Le liste vengono scaricate al primo avvio: può volerci un minuto
+- name: Verifica che la pubblicità sia bloccata
+  ansible.builtin.command: "dig +short +time=3 +tries=1 @{{ adguard_dns_ip }} doubleclick.net A"
+  register: stack_verify_ads
+  until: stack_verify_ads.stdout | trim == '0.0.0.0'
+  retries: 12
+  delay: 10
+  changed_when: false
+  failed_when: false
+
+# Dal tuo computer, come farebbe il browser: copre anche il firewall del provider
+- name: Verifica che il portale di login risponda con un certificato valido
+  ansible.builtin.command:
+    argv: [curl, -sS, -o, /dev/null, --max-time, "10", -w, "%{http_code}", "https://{{ auth_host }}/"]
+  register: stack_verify_auth
+  until: stack_verify_auth.rc == 0 and stack_verify_auth.stdout == '200'
+  retries: 30
+  delay: 10
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Verifica che i pannelli siano protetti dal login
+  ansible.builtin.command:
+    argv: [curl, -sS, -o, /dev/null, --max-time, "10", -w, "%{http_code} %{redirect_url}", -H, "Accept: text/html", "https://{{ item }}/"]
+  loop: ["{{ wg_host }}", "{{ adguard_host }}"]
+  register: stack_verify_panels
+  until: stack_verify_panels.rc == 0 and stack_verify_panels.stdout is match('30[23] https://' ~ (auth_host | regex_escape) ~ '/')
+  retries: 30
+  delay: 10
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Riepilogo
+  ansible.builtin.debug:
+    msg:
+      - "VPN pronta. Pannello WireGuard: https://{{ wg_host }}"
+      - "Pannello AdGuard: https://{{ adguard_host }}"
+      - "Blocco pubblicità: {{ 'attivo' if stack_verify_ads.stdout | trim == '0.0.0.0' else 'NON ANCORA ATTIVO, controlla il pannello AdGuard' }}"
+      - "Password e QR per il 2FA: ./vpn.sh secrets"

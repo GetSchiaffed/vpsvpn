@@ -1,0 +1,54 @@
+---
+- name: Salva le credenziali DuckDNS
+  ansible.builtin.template:
+    src: duckdns.conf.j2
+    dest: /etc/duckdns.conf
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  register: ddns_conf
+
+- name: Installa lo script di aggiornamento
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/duckdns-update
+    content: |
+      #!/bin/sh
+      # L'URL sta in un file leggibile solo da root, così il token non compare in ps
+      risposta=$(curl -4 -sS --fail --max-time 30 --retry 3 -K /etc/duckdns.conf) || exit 1
+      [ "$risposta" = "OK" ] || { echo "DuckDNS ha risposto: $risposta" >&2; exit 1; }
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Installa servizio e timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [duckdns.service, duckdns.timer]
+
+- name: Aggiorna subito il record DuckDNS
+  ansible.builtin.systemd_service:
+    name: duckdns.service
+    state: started
+    daemon_reload: true
+  register: ddns_update
+  ignore_errors: true
+  when: not ansible_check_mode
+
+- name: Spiega l'errore di DuckDNS
+  ansible.builtin.fail:
+    msg: >-
+      DuckDNS ha rifiutato l'aggiornamento: controlla sottodominio e token su duckdns.org.
+      Per correggerli: ./vpn.sh init --force
+  when: ddns_update is failed
+
+- name: Attiva l'aggiornamento periodico
+  ansible.builtin.systemd_service:
+    name: duckdns.timer
+    state: started
+    enabled: true
+  when: not ansible_check_mode

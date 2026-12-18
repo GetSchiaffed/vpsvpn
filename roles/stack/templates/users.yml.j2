@@ -1,0 +1,8 @@
+{% set web_salt = ((vault_hash_seed ~ 'web') | hash('sha256'))[:16] %}
+---
+users:
+  {{ admin_user }}:
+    displayname: {{ admin_user }}
+    password: {{ vault_web_password | password_hash('sha512', web_salt, rounds=500000) | to_json }}
+    email: {{ admin_user }}@{{ domain }}
+    groups: [admins]
